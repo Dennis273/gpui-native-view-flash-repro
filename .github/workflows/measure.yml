@@ -42,9 +42,18 @@ jobs:
             cp target/release/examples/native_view "../bin/$1"
             cp ../window.rs.bak crates/gpui_platform_macos/src/window.rs
           }
+          variant() {
+            cp crates/gpui_platform_macos/src/window.rs ../variant.rs.bak
+            python3 ../scripts/variants.py "$1"
+            build "$1"
+            cp ../variant.rs.bak crates/gpui_platform_macos/src/window.rs
+          }
           build base
+          variant always
           git apply ../patches/fix.patch
           build fixed
+          variant deferred
+          variant flush
       - name: Measure
         run: ./scripts/measure.sh bin results ./capture
       - name: Summary

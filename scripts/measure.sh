@@ -1,7 +1,8 @@
 #!/bin/bash
 # measure.sh <dir-with-base-and-fixed-binaries> <results-dir> <capture-binary>
 set -euo pipefail
-for build in base fixed; do
+for binary in "$1"/*; do
+  build=$(basename "$binary")
   for scenario in toggle swap; do
     for background in none set; do
       run="$2/$build-$scenario-$background"
