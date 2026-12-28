@@ -10,7 +10,7 @@
 #[cfg(target_os = "macos")]
 mod example {
     use gpui::{
-        App, Bounds, Context, NativeView, Window, WindowBounds, WindowOptions, div, point,
+        App, Bounds, Context, NativeView, TaskExt as _, Window, WindowBounds, WindowOptions, div, point,
         prelude::*, px, rgb, size,
     };
     use objc2::{
@@ -143,7 +143,7 @@ mod example {
                     Example { a, b, shown: first }
                 })
             })
-            .expect("failed to open the window");
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
     }

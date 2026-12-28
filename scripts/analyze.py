@@ -3,6 +3,8 @@ import csv, pathlib, statistics, sys
 
 COLORS = ["red", "green", "blue", "black", "white", "other"]
 root = pathlib.Path(sys.argv[1])
+if not root.is_dir():
+    sys.exit("no results")
 print("| run | frames | switches seen | flashes by direction (color, count, median ms) | draw ms on switch (median / max) |")
 print("|---|---|---|---|---|")
 for run in sorted(p for p in root.iterdir() if p.is_dir()):
