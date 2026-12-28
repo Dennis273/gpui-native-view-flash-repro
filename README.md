@@ -36,6 +36,12 @@ draw has set back to black.
 frame. A view replaced by another over the same area is still hidden at once.
 Only a 60 Hz display was tested.
 
+On a GitHub-hosted macos-26 runner the patched build instead shows black for
+about 300 ms on many switches into a web view (11 to 36 of 50), which the
+unpatched build does not. See
+[results/github-macos-26.md](results/github-macos-26.md). This has not been
+explained.
+
 ## Running it
 
 - `scripts/build.sh <this repository> <bin dir>`, from a clean GPUI checkout.
@@ -46,4 +52,4 @@ Only a 60 Hz display was tested.
 
 The GitHub Actions workflow runs the same builds on hosted runners. Their
 virtual display stops updating for frames presented with a transaction, so its
-`transaction` results mean nothing.
+`transaction` results mean nothing. Its other timing differs from hardware too.
