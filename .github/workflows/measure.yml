@@ -1,0 +1,63 @@
+name: measure
+on:
+  push:
+  workflow_dispatch:
+env:
+  GPUI_REF: 65540dc32469966a7504550f8c730b05b355ec56
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: zed-industries/gpui
+          ref: ${{ env.GPUI_REF }}
+          path: gpui
+      - name: Environment
+        run: sw_vers; sysctl -n hw.model; system_profiler SPDisplaysDataType
+      - name: Rust toolchain
+        working-directory: gpui
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gpui
+      - name: Capture tool
+        run: swiftc -O -o capture test/capture.swift
+      - name: Build without and with the fix
+        working-directory: gpui
+        run: |
+          set -euo pipefail
+          mkdir ../bin
+          cp ../test/native_view.rs crates/gpui/examples/native_view.rs
+          build() {
+            cp crates/gpui_platform_macos/src/window.rs ../window.rs.bak
+            python3 ../scripts/instrument.py
+            cargo build --release -p gpui --example native_view
+            cp target/release/examples/native_view "../bin/$1"
+            cp ../window.rs.bak crates/gpui_platform_macos/src/window.rs
+          }
+          build base
+          git apply ../patches/fix.patch
+          build fixed
+      - name: Measure
+        run: ./scripts/measure.sh bin results ./capture
+      - name: Summary
+        if: always()
+        run: python3 scripts/analyze.py results | tee results/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.os }}
+          path: results
+      - name: Check the fix
+        working-directory: gpui
+        run: |
+          cargo fmt -p gpui_platform_macos --check
+          cargo clippy -p gpui_platform_macos --all-targets -- -D warnings
+          cargo test -p gpui_platform_macos
