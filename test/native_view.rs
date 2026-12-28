@@ -11,7 +11,7 @@
 mod example {
     use gpui::{
         App, Bounds, Context, NativeView, TaskExt as _, Window, WindowBounds, WindowOptions, div, point,
-        prelude::*, px, rgb, size,
+        prelude::*, px, rgb, size, WindowKind,
     };
     use objc2::{
         class, msg_send,
@@ -19,7 +19,7 @@ mod example {
         runtime::AnyObject,
     };
     use std::{
-        ffi::{CStr, c_char},
+        ffi::{CStr, CString, c_char, c_void},
         ptr::{self, NonNull},
         time::Duration,
     };
@@ -102,7 +102,32 @@ mod example {
         }
     }
 
+    /// Loads `inprocess.swift`, built as a library, and starts recording.
+    /// Returns what stops it.
+    fn start_capture() -> Option<extern "C" fn()> {
+        unsafe extern "C" {
+            fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+        let library = CString::new(std::env::var("CAPTURE_LIBRARY").ok()?).ok()?;
+        let out = CString::new(std::env::var("CAPTURE_OUT").ok()?).ok()?;
+        // SAFETY: The library defines both functions with these signatures.
+        unsafe {
+            let handle = dlopen(library.as_ptr(), 2);
+            assert!(!handle.is_null(), "failed to load the capture library");
+            let start: extern "C" fn(*const c_char) =
+                std::mem::transmute(dlsym(handle, c"start_capture".as_ptr()));
+            let stop: extern "C" fn() =
+                std::mem::transmute(dlsym(handle, c"stop_capture".as_ptr()));
+            start(out.as_ptr());
+            Some(stop)
+        }
+    }
+
     pub(super) fn run() {
+        // On a machine someone uses, the window must not take focus, and has to
+        // stay uncovered without being activated.
+        let in_process = std::env::var_os("CAPTURE_LIBRARY").is_some();
         let swap = std::env::var("SCENARIO").is_ok_and(|value| value == "swap");
         let set_background = std::env::var("BACKGROUND").is_ok_and(|value| value == "set");
         gpui_platform::application().run(move |cx: &mut App| {
@@ -111,6 +136,12 @@ mod example {
                     point(px(80.), px(100.)),
                     size(px(900.), px(600.)),
                 ))),
+                focus: !in_process,
+                kind: if in_process {
+                    WindowKind::Floating
+                } else {
+                    WindowKind::Normal
+                },
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {
@@ -120,10 +151,18 @@ mod example {
                     let first = if swap { Shown::A } else { Shown::Gpui };
                     let second = if swap { Shown::B } else { Shown::A };
                     cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(2))
+                            .await;
+                        let stop_capture = start_capture();
                         // Time for the pages to load and the capture to start.
                         cx.background_executor()
-                            .timer(Duration::from_secs(8))
+                            .timer(Duration::from_secs(6))
                             .await;
+                        let hold = std::env::var("HOLD_MS")
+                            .ok()
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(400);
                         for switch in 0..100 {
                             let shown = if switch % 2 == 0 { second } else { first };
                             let updated = this.update(cx, |this: &mut Example, cx| {
@@ -134,8 +173,15 @@ mod example {
                                 break;
                             }
                             cx.background_executor()
-                                .timer(Duration::from_millis(400))
+                                .timer(Duration::from_millis(hold))
                                 .await;
+                        }
+                        // Time for the last state to be recorded.
+                        cx.background_executor()
+                            .timer(Duration::from_millis(500))
+                            .await;
+                        if let Some(stop_capture) = stop_capture {
+                            stop_capture();
                         }
                         cx.update(|cx| cx.quit());
                     })
@@ -144,7 +190,9 @@ mod example {
                 })
             })
             .detach_and_log_err(cx);
-            cx.activate(true);
+            if !in_process {
+                cx.activate(true);
+            }
         });
     }
 }

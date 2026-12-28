@@ -28,32 +28,10 @@ jobs:
         with:
           workspaces: gpui
       - name: Capture tool
-        run: swiftc -O -o capture test/capture.swift
+        run: swiftc -O -parse-as-library -o capture test/capture.swift test/recorder.swift
       - name: Build without and with the fix
         working-directory: gpui
-        run: |
-          set -euo pipefail
-          mkdir ../bin
-          cp ../test/native_view.rs crates/gpui/examples/native_view.rs
-          build() {
-            cp crates/gpui_platform_macos/src/window.rs ../window.rs.bak
-            python3 ../scripts/instrument.py
-            cargo build --release -p gpui --example native_view
-            cp target/release/examples/native_view "../bin/$1"
-            cp ../window.rs.bak crates/gpui_platform_macos/src/window.rs
-          }
-          variant() {
-            cp crates/gpui_platform_macos/src/window.rs ../variant.rs.bak
-            python3 ../scripts/variants.py "$1"
-            build "$1"
-            cp ../variant.rs.bak crates/gpui_platform_macos/src/window.rs
-          }
-          build base
-          variant always
-          git apply ../patches/fix.patch
-          build fixed
-          variant deferred
-          variant flush
+        run: ../scripts/build.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/bin"
       - name: Measure
         run: ./scripts/measure.sh bin results ./capture
       - name: Summary

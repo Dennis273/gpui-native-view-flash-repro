@@ -1,0 +1,88 @@
+diff --git a/crates/gpui_platform_macos/src/window.rs b/crates/gpui_platform_macos/src/window.rs
+index eadeff99..d2a239bf 100644
+--- a/crates/gpui_platform_macos/src/window.rs
++++ b/crates/gpui_platform_macos/src/window.rs
+@@ -2360,12 +2360,21 @@ impl PlatformWindow for MacWindow {
+ 
+     fn draw(&self, scene: &gpui::Scene) -> gpui::DrawOutcome {
+         let mut this = self.0.lock();
++        let native_view_layout = native_views::plan_layout(&this, scene);
++        // Set before the drawable is taken, which for a frame presented with a
++        // transaction must not be left pending.
++        let presented_with_transaction = this.renderer.presents_with_transaction();
++        if native_view_layout.changes_visibility() {
++            this.renderer.set_presents_with_transaction(true);
++        }
+         let acquired = if let Some(view_link) = &self.2 {
+             let result = this.drawable.for_draw(
+                 &this.renderer,
+                 &this.foreground_executor.background_executor(),
+             );
+             if matches!(result, Acquired::Pending) {
++                this.renderer
++                    .set_presents_with_transaction(presented_with_transaction);
+                 drop(this);
+                 log::trace!("no drawable ready, deferring presentation");
+                 return gpui::DrawOutcome::Deferred;
+@@ -2377,7 +2386,6 @@ impl PlatformWindow for MacWindow {
+         } else {
+             Acquired::Synchronous
+         };
+-        let native_view_layout = native_views::plan_layout(&this, scene);
+         native_views::update_background(&mut this, scene);
+         native_views::scene_drawn(&mut this, scene);
+         match acquired {
+@@ -2386,6 +2394,8 @@ impl PlatformWindow for MacWindow {
+             Acquired::Failed => log::error!("failed to retrieve next drawable"),
+             Acquired::Pending => unreachable!("deferred above"),
+         }
++        this.renderer
++            .set_presents_with_transaction(presented_with_transaction);
+         drop(this);
+         native_views::apply_layout(&self.0, native_view_layout);
+         gpui::DrawOutcome::Presented
+diff --git a/crates/gpui_platform_macos/src/window/native_views.rs b/crates/gpui_platform_macos/src/window/native_views.rs
+index ac7407c7..f14b4603 100644
+--- a/crates/gpui_platform_macos/src/window/native_views.rs
++++ b/crates/gpui_platform_macos/src/window/native_views.rs
+@@ -377,6 +377,16 @@ pub(super) struct Layout {
+     placements: Vec<(NativeViewId, Option<Placement>)>,
+     /// The views the scene shows, from back to front, if that order changed.
+     stacking: Option<Vec<NativeViewId>>,
++    /// Whether any view goes from hidden to shown or back. Such a scene has to
++    /// reach the screen together with the layout, or the window shows through
++    /// where one of the two has changed and the other hasn't.
++    changes_visibility: bool,
++}
++
++impl Layout {
++    pub(super) fn changes_visibility(&self) -> bool {
++        self.changes_visibility
++    }
+ }
+ 
+ /// Works out which attached views the scene moves, shows, hides, or restacks.
+@@ -395,6 +405,7 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
+     ];
+ 
+     let mut placements = Vec::new();
++    let mut changes_visibility = false;
+     for attached in &state.native_views.views {
+         let placement = scene
+             .native_views
+@@ -408,6 +419,7 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
+                     gpui_frame,
+                 )
+             });
++        changes_visibility |= attached.placement.is_some() != placement.is_some();
+         if attached.placement != placement {
+             placements.push((attached.id, placement));
+         }
+@@ -425,6 +437,7 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
+     Layout {
+         placements,
+         stacking,
++        changes_visibility,
+     }
+ }
+ 

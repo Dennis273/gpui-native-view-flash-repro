@@ -1,88 +1,290 @@
 diff --git a/crates/gpui_platform_macos/src/window.rs b/crates/gpui_platform_macos/src/window.rs
-index eadeff99..d2a239bf 100644
+index eadeff99..de84886d 100644
 --- a/crates/gpui_platform_macos/src/window.rs
 +++ b/crates/gpui_platform_macos/src/window.rs
-@@ -2360,12 +2360,21 @@ impl PlatformWindow for MacWindow {
- 
-     fn draw(&self, scene: &gpui::Scene) -> gpui::DrawOutcome {
-         let mut this = self.0.lock();
-+        let native_view_layout = native_views::plan_layout(&this, scene);
-+        // Set before the drawable is taken, which for a frame presented with a
-+        // transaction must not be left pending.
-+        let presented_with_transaction = this.renderer.presents_with_transaction();
-+        if native_view_layout.changes_visibility() {
-+            this.renderer.set_presents_with_transaction(true);
-+        }
-         let acquired = if let Some(view_link) = &self.2 {
-             let result = this.drawable.for_draw(
-                 &this.renderer,
-                 &this.foreground_executor.background_executor(),
-             );
-             if matches!(result, Acquired::Pending) {
-+                this.renderer
-+                    .set_presents_with_transaction(presented_with_transaction);
-                 drop(this);
-                 log::trace!("no drawable ready, deferring presentation");
-                 return gpui::DrawOutcome::Deferred;
-@@ -2377,7 +2386,6 @@ impl PlatformWindow for MacWindow {
-         } else {
-             Acquired::Synchronous
-         };
--        let native_view_layout = native_views::plan_layout(&this, scene);
+@@ -2380,6 +2380,13 @@ impl PlatformWindow for MacWindow {
+         let native_view_layout = native_views::plan_layout(&this, scene);
          native_views::update_background(&mut this, scene);
          native_views::scene_drawn(&mut this, scene);
++        let rendered = native_view_layout.hides_a_view().then(|| {
++            let (sender, receiver) = oneshot::channel();
++            this.renderer.on_next_rendered(move || {
++                sender.send(()).ok();
++            });
++            receiver
++        });
          match acquired {
-@@ -2386,6 +2394,8 @@ impl PlatformWindow for MacWindow {
-             Acquired::Failed => log::error!("failed to retrieve next drawable"),
+             Acquired::Drawable(drawable) => this.renderer.draw_with_drawable(scene, Some(drawable)),
+             Acquired::Synchronous => this.renderer.draw(scene),
+@@ -2387,7 +2394,7 @@ impl PlatformWindow for MacWindow {
              Acquired::Pending => unreachable!("deferred above"),
          }
-+        this.renderer
-+            .set_presents_with_transaction(presented_with_transaction);
          drop(this);
-         native_views::apply_layout(&self.0, native_view_layout);
+-        native_views::apply_layout(&self.0, native_view_layout);
++        native_views::apply_layout(&self.0, native_view_layout, rendered);
          gpui::DrawOutcome::Presented
+     }
+ 
 diff --git a/crates/gpui_platform_macos/src/window/native_views.rs b/crates/gpui_platform_macos/src/window/native_views.rs
-index ac7407c7..f14b4603 100644
+index ac7407c7..312b9a59 100644
 --- a/crates/gpui_platform_macos/src/window/native_views.rs
 +++ b/crates/gpui_platform_macos/src/window/native_views.rs
-@@ -377,6 +377,16 @@ pub(super) struct Layout {
-     placements: Vec<(NativeViewId, Option<Placement>)>,
-     /// The views the scene shows, from back to front, if that order changed.
+@@ -14,6 +14,7 @@ use super::{
+     window_state_if_set, with_input_handler,
+ };
+ use crate::events::platform_input_from_native;
++use futures::channel::oneshot;
+ use gpui::{
+     Bounds, KeyDownEvent, ModifiersChangedEvent, NativeViewId, Pixels, PlatformInput, Point, Rgba,
+     ScaledPixels, Scene, WindowBackgroundAppearance,
+@@ -33,6 +34,7 @@ use std::{
+     ptr::{self, NonNull},
+     rc::{Rc, Weak},
+     sync::OnceLock,
++    time::Duration,
+ };
+ 
+ type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
+@@ -106,6 +108,16 @@ struct Placement {
+ }
+ 
+ impl Placement {
++    /// Whether this view is shown over all of where `other` was.
++    fn covers(&self, other: &Placement) -> bool {
++        let [x, y, width, height] = self.container;
++        let [other_x, other_y, other_width, other_height] = other.container;
++        x <= other_x
++            && y <= other_y
++            && x + width >= other_x + other_width
++            && y + height >= other_y + other_height
++    }
++
+     /// Places a view with the given bounds and clip, both in device pixels
+     /// from the top left of the GPUI view, whose frame is `gpui_frame`.
+     /// Returns `None` if the clip leaves none of the view visible.
+@@ -379,6 +391,14 @@ pub(super) struct Layout {
      stacking: Option<Vec<NativeViewId>>,
-+    /// Whether any view goes from hidden to shown or back. Such a scene has to
-+    /// reach the screen together with the layout, or the window shows through
-+    /// where one of the two has changed and the other hasn't.
-+    changes_visibility: bool,
+ }
+ 
++impl Layout {
++    pub(super) fn hides_a_view(&self) -> bool {
++        self.placements
++            .iter()
++            .any(|(_, placement)| placement.is_none())
++    }
 +}
 +
-+impl Layout {
-+    pub(super) fn changes_visibility(&self) -> bool {
-+        self.changes_visibility
-+    }
- }
- 
  /// Works out which attached views the scene moves, shows, hides, or restacks.
-@@ -395,6 +405,7 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
-     ];
+ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
+     if state.native_views.views.is_empty() {
+@@ -430,11 +450,21 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
  
-     let mut placements = Vec::new();
-+    let mut changes_visibility = false;
-     for attached in &state.native_views.views {
-         let placement = scene
-             .native_views
-@@ -408,6 +419,7 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
-                     gpui_frame,
-                 )
-             });
-+        changes_visibility |= attached.placement.is_some() != placement.is_some();
-         if attached.placement != placement {
-             placements.push((attached.id, placement));
-         }
-@@ -425,6 +437,7 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
-     Layout {
-         placements,
-         stacking,
-+        changes_visibility,
+ /// Applies a planned layout. The window state must be unlocked, because AppKit
+ /// calls back into it when a view's frame or first responder changes.
+-pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Layout) {
++///
++/// A view the layout hides, where no other view takes its place, stays until
++/// the scene without its opening is on screen: hidden as that scene is drawn,
++/// it goes first, and the last scene's opening shows the window's background
++/// for a frame. `rendered` resolves when the GPU finishes the scene. A view
++/// hidden late isn't seen, being beneath the scene's content.
++pub(super) fn apply_layout(
++    window_state: &Rc<Mutex<MacWindowState>>,
++    layout: Layout,
++    rendered: Option<oneshot::Receiver<()>>,
++) {
+     if layout.placements.is_empty() && layout.stacking.is_none() {
+         return;
      }
+-    let (native_window, gpui_view, placements, stacking) = {
++    let (native_window, gpui_view, placements, shown, stacking) = {
+         let mut lock = window_state.lock();
+         let mut placements = Vec::new();
+         for (id, placement) in layout.placements {
+@@ -444,10 +474,22 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+                 .iter_mut()
+                 .find(|attached| attached.id == id)
+             {
+-                attached.placement = placement;
+-                placements.push((attached.view.clone(), attached.container.clone(), placement));
++                let previous = std::mem::replace(&mut attached.placement, placement);
++                placements.push((
++                    id,
++                    attached.view.clone(),
++                    attached.container.clone(),
++                    previous,
++                    placement,
++                ));
+             }
+         }
++        let shown: Vec<_> = lock
++            .native_views
++            .views
++            .iter()
++            .filter_map(|attached| attached.placement)
++            .collect();
+         let stacking = layout.stacking.map(|stacking| {
+             let current = Vec::new();
+             let front_to_back = stacking
+@@ -474,13 +516,15 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+             lock.native_window,
+             lock.native_view.as_ptr(),
+             placements,
++            shown,
+             stacking,
+         )
+     };
+     let to_rect = |[x, y, width, height]: [f64; 4]| {
+         NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+     };
+-    for (view, container, placement) in placements {
++    let mut hidden = Vec::new();
++    for (id, view, container, previous, placement) in placements {
+         match placement {
+             Some(placement) => {
+                 container.setFrame(to_rect(placement.container));
+@@ -490,7 +534,13 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+             None => {
+                 // SAFETY: The window and both views are live, and drawing runs on the main thread.
+                 unsafe { give_up_first_responder(native_window, gpui_view, &view) };
+-                container.setHidden(true);
++                let replaced = previous
++                    .is_some_and(|previous| shown.iter().any(|shown| shown.covers(&previous)));
++                if replaced {
++                    container.setHidden(true);
++                } else {
++                    hidden.push(id);
++                }
+             }
+         }
+     }
+@@ -515,10 +565,52 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+             }
+         }
+     }
++    if !hidden.is_empty() {
++        hide_after(window_state, hidden, rendered);
++    }
+     // A view that GPUI focused while it was hidden can take keyboard input now.
+     reconcile_first_responder(window_state);
  }
  
++/// Long enough for a rendered frame to have reached the screen: two refreshes
++/// at 60 Hz.
++const PRESENT_DELAY: Duration = Duration::from_millis(34);
++
++/// Hides the containers of `views` shortly after `rendered` resolves, leaving
++/// out any view that a scene has shown again by then.
++fn hide_after(
++    window_state: &Rc<Mutex<MacWindowState>>,
++    views: Vec<NativeViewId>,
++    rendered: Option<oneshot::Receiver<()>>,
++) {
++    let executor = window_state.lock().foreground_executor.clone();
++    let timers = executor.background_executor();
++    let window_state = Rc::downgrade(window_state);
++    executor
++        .spawn(async move {
++            if let Some(rendered) = rendered {
++                // An error means the renderer is gone, and nothing is left to wait for.
++                rendered.await.ok();
++            }
++            timers.timer(PRESENT_DELAY).await;
++            let Some(window_state) = window_state.upgrade() else {
++                return;
++            };
++            let containers: Vec<_> = window_state
++                .lock()
++                .native_views
++                .views
++                .iter()
++                .filter(|attached| views.contains(&attached.id) && attached.placement.is_none())
++                .map(|attached| attached.container.clone())
++                .collect();
++            for container in containers {
++                container.setHidden(true);
++            }
++        })
++        .detach();
++}
++
+ /// The order to give the content view's subviews.
+ struct Stacking {
+     gpui_view: *const NSView,
+@@ -1471,6 +1563,18 @@ mod tests {
+     use super::*;
+     use gpui::{point, size};
+ 
++    #[test]
++    fn a_placement_covers_only_areas_wholly_inside_it() {
++        let placement = |container| Placement {
++            container,
++            view: container,
++        };
++        let area = placement([10., 10., 100., 100.]);
++        assert!(area.covers(&area));
++        assert!(area.covers(&placement([20., 20., 50., 50.])));
++        assert!(!area.covers(&placement([60., 10., 100., 100.])));
++    }
++
+     #[test]
+     fn placement_clips_a_view_to_its_content_mask() {
+         let scaled = |x: f32, y: f32, width: f32, height: f32| Bounds {
+diff --git a/crates/gpui_renderer_metal/src/metal_renderer.rs b/crates/gpui_renderer_metal/src/metal_renderer.rs
+index 9228303d..420b4e69 100644
+--- a/crates/gpui_renderer_metal/src/metal_renderer.rs
++++ b/crates/gpui_renderer_metal/src/metal_renderer.rs
+@@ -127,6 +127,8 @@ pub struct MetalRenderer {
+     opaque: bool,
+     /// Whether the last scene drawn to the layer let native views show through it.
+     shows_native_views: bool,
++    /// What to call once the GPU finishes the next frame drawn to the layer.
++    rendered_callbacks: Vec<Box<dyn FnOnce() + Send>>,
+     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+     path_tiles_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+     shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+@@ -385,6 +387,7 @@ impl MetalRenderer {
+             is_unified_memory,
+             opaque,
+             shows_native_views: false,
++            rendered_callbacks: Vec::new(),
+             command_queue,
+             path_tiles_pipeline_state,
+             shadows_pipeline_state,
+@@ -445,6 +448,13 @@ impl MetalRenderer {
+         }
+     }
+ 
++    /// Calls `callback`, on a thread of Metal's choosing, once the GPU finishes
++    /// the next frame drawn to the layer. A draw that fails leaves it for the
++    /// frame after.
++    pub fn on_next_rendered(&mut self, callback: impl FnOnce() + Send + 'static) {
++        self.rendered_callbacks.push(Box::new(callback));
++    }
++
+     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
+         if let Some(layer) = &self.layer {
+             layer.setDrawableSize(CGSize::new(size.width.0 as f64, size.height.0 as f64));
+@@ -527,6 +537,22 @@ impl MetalRenderer {
+             }
+         };
+ 
++        if !self.rendered_callbacks.is_empty() {
++            let callbacks = Cell::new(Some(mem::take(&mut self.rendered_callbacks)));
++            let block = RcBlock::new(
++                move |_: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
++                    for callback in callbacks.take().into_iter().flatten() {
++                        callback();
++                    }
++                },
++            );
++            // SAFETY: Metal copies the live block and invokes it once. What it
++            // captures can be moved to the thread that does.
++            unsafe {
++                command_buffer.addCompletedHandler(RcBlock::as_ptr(&block));
++            }
++        }
++
+         if self.presents_with_transaction {
+             command_buffer.commit();
+             command_buffer.waitUntilScheduled();
