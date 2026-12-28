@@ -113,7 +113,7 @@ mod example {
                 ))),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| {
+            cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
                     let a = web_view(RED_PAGE, 0xff0000, set_background, window, cx);
                     let b = web_view(BLUE_PAGE, 0x0000ff, set_background, window, cx);
