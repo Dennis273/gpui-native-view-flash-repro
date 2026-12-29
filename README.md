@@ -8,14 +8,13 @@ The code and text here were written by an AI assistant (Claude).
 
 ## Results
 
-See [results/mac-studio.md](results/mac-studio.md). Black frames on leaving a
-web view, out of 50:
+Black frames on leaving a web view, out of 50, without / with `set_background`:
 
-| build | without `set_background` | with it |
+| build | [Mac Studio](results/mac-studio.md), macOS 27.0 | [MacBook Air M2](results/macbook-air.md), macOS 27.3.1 |
 |---|---|---|
-| unpatched | 11 | 14 |
-| `patches/transaction.patch` | 30 | 35 |
-| `patches/fix.patch` | 0 | 0 |
+| unpatched | 11 / 14 | 49 / 50 |
+| `patches/transaction.patch` | 30 / 35 | 50 / 29 |
+| `patches/fix.patch` | 0 / 0 | 0 / 0 |
 
 ![A black frame on leaving the web view](results/black-frame-on-leaving.png)
 
@@ -34,7 +33,7 @@ draw has set back to black.
 
 `patches/fix.patch` hides such a view 34 ms after the GPU finishes the new
 frame. A view replaced by another over the same area is still hidden at once.
-Only a 60 Hz display was tested.
+Only 60 Hz displays were tested.
 
 On a GitHub-hosted macos-26 runner the patched build instead shows black for
 about 300 ms on many switches into a web view (11 to 36 of 50), which the
