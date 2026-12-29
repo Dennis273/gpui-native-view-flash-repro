@@ -1,6 +1,8 @@
-# GitHub-hosted macos-26 runner (virtual display), two runs of commit 6289752
+# GitHub-hosted macos-26 runner (virtual display), three runs
 
-The patched build shows black frames of about 300 ms when *entering* a web view here.
+Runs 1 and 2 measured what is now `patches/delay.patch`. Run 3 measured `patches/fix.patch`.
+
+In runs 1 and 2, the patched build shows black frames of about 300 ms when *entering* a web view here.
 The unpatched build does not, and a Mac Studio does not show it either. The cause is unknown.
 
 ## Run 1
@@ -36,3 +38,20 @@ The unpatched build does not, and a Mac Studio does not show it either. The caus
 | transaction-swap-set | 54 | 2 | none | 1.16 / 7.33 |
 | transaction-toggle-none | 55 | 2 | green->red black x1 3800.0 | 0.85 / 3.87 |
 | transaction-toggle-set | 55 | 4 | none | 1.13 / 4.65 |
+
+## Run 3, `patches/fix.patch`
+
+| run | frames | switches seen | flashes by direction (color, count, median ms) | draw ms on switch (median / max) |
+|---|---|---|---|---|
+| base-swap-none | 94 | 63 | red->red black x1 216.7 | 0.66 / 11.21 |
+| base-swap-set | 105 | 98 | none | 1.13 / 3.18 |
+| base-toggle-none | 103 | 62 | green->green black x3 466.7; red->red black x3 450.0 | 0.61 / 11.67 |
+| base-toggle-set | 108 | 96 | red->red black x2 391.7 | 0.97 / 10.09 |
+| fix-swap-none | 88 | 54 | red->blue black x1 50.0 | 0.78 / 7.10 |
+| fix-swap-set | 105 | 100 | none | 1.21 / 4.50 |
+| fix-toggle-none | 142 | 76 | green->red black x1 183.3 | 0.58 / 13.60 |
+| fix-toggle-set | 155 | 98 | green->green black x1 79.0 | 0.81 / 2.62 |
+| transaction-swap-none | 55 | 3 | none | 1.37 / 27.37 |
+| transaction-swap-set | 55 | 4 | none | 1.70 / 14.05 |
+| transaction-toggle-none | 58 | 2 | green->red black x1 3983.3 | 1.13 / 6.11 |
+| transaction-toggle-set | 55 | 4 | none | 1.48 / 21.53 |

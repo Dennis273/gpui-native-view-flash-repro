@@ -14,7 +14,11 @@ Black frames on leaving a web view, out of 50, without / with `set_background`:
 |---|---|---|
 | unpatched | 11 / 14 | 49 / 50 |
 | `patches/transaction.patch` | 30 / 35 | 50 / 29 |
-| `patches/fix.patch` | 0 / 0 | 0 / 0 |
+| `patches/delay.patch` | 0 / 0 | 0 / 0 |
+| `patches/fix.patch` | not run | 0 / 0 |
+
+The `fix.patch` runs were a second round on the MacBook Air, with the unpatched
+build at 50 / 48.
 
 ![A black frame on leaving the web view](results/black-frame-on-leaving.png)
 
@@ -31,15 +35,14 @@ draw has set back to black.
 
 ## The fix
 
-`patches/fix.patch` hides such a view 34 ms after the GPU finishes the new
-frame. A view replaced by another over the same area is still hidden at once.
+`patches/fix.patch` hides such a view once Metal reports the new frame as
+presented. A view replaced by another over the same area is still hidden at once.
 Only 60 Hz displays were tested.
 
-On a GitHub-hosted macos-26 runner the patched build instead shows black for
-about 300 ms on many switches into a web view (11 to 36 of 50), which the
-unpatched build does not. See
-[results/github-macos-26.md](results/github-macos-26.md). This has not been
-explained.
+`patches/delay.patch` is an earlier version, which hid the view 34 ms after the
+GPU finished the new frame. On a GitHub-hosted macos-26 runner it showed black
+for about 300 ms on many switches into a web view (11 to 36 of 50). `fix.patch`
+did so once in 100. See [results/github-macos-26.md](results/github-macos-26.md).
 
 ## Running it
 
